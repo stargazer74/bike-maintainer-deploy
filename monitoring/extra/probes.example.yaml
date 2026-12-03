@@ -1,0 +1,10 @@
+# Further public addresses to probe (reachability + certificate), besides app and website.
+# Copy to probes.yaml (gitignored) and adjust. Format: Prometheus file_sd; one entry per address.
+#   name:   shown as label "target" (alerts, dashboards)
+#   module: https_2xx (any HTTPS page, 2xx after redirects) or nextcloud_status (Nextcloud's status.php:
+#           also fails in maintenance mode or with a pending database upgrade)
+# Changes are picked up without a restart.
+- targets: [ 'https://cloud.example.com/status.php' ]
+  labels:
+    name: nextcloud
+    module: nextcloud_status

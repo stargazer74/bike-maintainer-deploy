@@ -219,8 +219,8 @@ Klonen des ganzen Repos ist nicht nötig.
 ## Überwachung des Portals (`monitoring/`)
 
 Eigener Stack neben `portal/` (Grafana Alloy, Prometheus, Loki, Grafana): Alarme per Mail an
-`BM_ALERT_EMAIL`, Dashboards und zentrale Logs mit gekürzten IP-Adressen. Einrichtung und Details in
-[`monitoring/README.md`](monitoring/README.md).
+`BM_ALERT_EMAIL`, Dashboards und zentrale Logs mit gekürzten IP-Adressen. Optional auch weitere Dienste auf
+demselben Server (z. B. Nextcloud). Einrichtung und Details in [`monitoring/README.md`](monitoring/README.md).
 
 ## Lokale Entwicklung: kompletter Stack (`dev/`)
 

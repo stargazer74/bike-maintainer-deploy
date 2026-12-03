@@ -29,8 +29,12 @@ services:
       - 'BM_PROBE_APP_URL=${BM_PROBE_APP_URL:?set BM_PROBE_APP_URL in .env}'
       - 'BM_PROBE_WEBSITE_URL=${BM_PROBE_WEBSITE_URL:?set BM_PROBE_WEBSITE_URL in .env}'
       - 'BM_PROBE_MODULE=${BM_PROBE_MODULE:-https_2xx}'
+      # Other containers on the host to watch (regex of names); the default matches no container.
+      - 'BM_EXTRA_CONTAINERS=${BM_EXTRA_CONTAINERS:-__none__}'
     volumes:
       - './alloy/config.alloy:/etc/alloy/config.alloy:ro'
+      # Optional targets of other services on the host (probes.yaml, nextcloud-logs.yaml; gitignored).
+      - './extra:/etc/alloy/extra:ro'
       - 'alloy-data:/var/lib/alloy/data'
       - '/proc:/host/proc:ro'
       - '/sys:/host/sys:ro'

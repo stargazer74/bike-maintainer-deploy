@@ -1,5 +1,6 @@
 // Grafana Alloy: the only collector of the monitoring stack.
 // - Logs of the portal containers (Docker API via bike-maintainer-docker-proxy) → IP truncation → Loki
+// - Optional: Nextcloud log files and further probes of other services on the host (files in extra/, README.md)
 // - Host and container metrics, backend metrics, reachability/TLS probes → Prometheus (remote write)
 // Settings that differ between operation and development come from the environment (compose.yaml).
 
@@ -113,6 +114,100 @@ loki.process "containers" {
   forward_to = [loki.write.loki.receiver]
 }
 
+// Optional: Nextcloud's own log (nextcloud.log in its data directory, one JSON object per line), read from the host's
+// file system. Which files: extra/nextcloud-logs.yaml (gitignored; without it nothing is read). Only warnings and
+// errors are stored; user, IP, URL and user agent are emptied first. Label "container" comes from that file, so the
+// lines show up in the Logs dashboard and the "ERROR-Logs gehäuft" alert covers them.
+discovery.file "nextcloud_logs" {
+  files = ["/etc/alloy/extra/nextcloud-logs.yaml"]
+}
+
+discovery.relabel "nextcloud_logs" {
+  targets = discovery.file.nextcloud_logs.targets
+
+  rule {
+    source_labels = ["__address__"]
+    target_label  = "__path__"
+    replacement   = "/host/root$1"
+  }
+}
+
+local.file_match "nextcloud_logs" {
+  path_targets = discovery.relabel.nextcloud_logs.output
+}
+
+loki.source.file "nextcloud_logs" {
+  targets       = local.file_match.nextcloud_logs.targets
+  // On the very first start only new lines, not the whole old log.
+  tail_from_end = true
+  forward_to    = [loki.process.nextcloud.receiver]
+}
+
+loki.process "nextcloud" {
+  // Nextcloud levels: 0 debug, 1 info, 2 warning, 3 error, 4 fatal.
+  stage.json {
+    expressions = { nc_level = "level" }
+  }
+
+  stage.drop {
+    source     = "nc_level"
+    expression = "^[01]$"
+  }
+
+  stage.template {
+    source   = "level"
+    template = `{{ if eq .nc_level "2" }}WARN{{ else if or (eq .nc_level "3") (eq .nc_level "4") }}ERROR{{ else }}UNKNOWN{{ end }}`
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  // The host path of the file is not needed in Loki.
+  stage.label_drop {
+    values = ["filename"]
+  }
+
+  // Personal fields emptied (kept as "", so the line stays valid JSON).
+  stage.replace {
+    expression = `"(?:user|remoteAddr|url|userAgent)":"((?:[^"\\]|\\.)*)"`
+    replace    = ""
+  }
+
+  // Same as for the portal containers: truncate IPs (also inside messages), redact tokens and e-mail addresses.
+  stage.replace {
+    expression = `\b(?:\d{1,3}\.){3}(\d{1,3})\b`
+    replace    = "0"
+  }
+
+  stage.replace {
+    expression = `\b[23][0-9a-fA-F]{3}(?::[0-9a-fA-F]{1,4}){2}((?::[0-9a-fA-F]{1,4}){5})\b`
+    replace    = "::"
+  }
+
+  stage.replace {
+    expression = `\b[23][0-9a-fA-F]{3}(?::[0-9a-fA-F]{1,4}){2}((?::[0-9a-fA-F]{1,4}){0,4}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,4})?)`
+    replace    = "::"
+  }
+
+  stage.replace {
+    expression = `\b[23][0-9a-fA-F]{3}(?::[0-9a-fA-F]{1,4})?::([0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,5})`
+    replace    = ""
+  }
+
+  stage.replace {
+    expression = `[?&](?:token|key|code)=([^&\s"]+)`
+    replace    = "REDACTED"
+  }
+
+  stage.replace {
+    expression = `\b([A-Za-z0-9._%+-]+)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`
+    replace    = "***"
+  }
+
+  forward_to = [loki.write.loki.receiver]
+}
+
 loki.write "loki" {
   endpoint {
     url = "http://bike-maintainer-loki:3100/loki/api/v1/push"
@@ -174,6 +269,49 @@ modules:
   }
 }
 
+// Optional: further services on the host (e.g. Nextcloud), probed the same way. Which addresses:
+// extra/probes.yaml (gitignored; without it nothing is probed). Results carry the label target=<name>, so the
+// alerts "Dienst nicht erreichbar" and "Zertifikat läuft bald ab" cover them.
+discovery.file "extra_probes" {
+  files = ["/etc/alloy/extra/probes.yaml"]
+}
+
+discovery.relabel "extra_probe_targets" {
+  targets = discovery.file.extra_probes.targets
+
+  rule {
+    source_labels = ["__address__"]
+    target_label  = "address"
+  }
+}
+
+prometheus.exporter.blackbox "extra_probes" {
+  config = `
+modules:
+  https_2xx:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      fail_if_not_ssl: true
+      preferred_ip_protocol: ip4
+  # Nextcloud's status.php: maintenance mode or a pending database upgrade count as not reachable.
+  nextcloud_status:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      fail_if_not_ssl: true
+      preferred_ip_protocol: ip4
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp:
+        - '"installed":true'
+        - '"maintenance":false'
+        - '"needsDbUpgrade":false'
+`
+  targets = discovery.relabel.extra_probe_targets.output
+}
+
 // Fixed job names, used by the alert rules and dashboards.
 discovery.relabel "host" {
   targets = prometheus.exporter.unix.host.targets
@@ -205,10 +343,35 @@ discovery.relabel "probes" {
   }
 }
 
+discovery.relabel "extra_probes" {
+  targets = prometheus.exporter.blackbox.extra_probes.targets
+  rule {
+    source_labels = ["job"]
+    regex         = ".*/(.+)"
+    target_label  = "target"
+  }
+  rule {
+    target_label = "job"
+    replacement  = "blackbox"
+  }
+}
+
 prometheus.scrape "exporters" {
-  targets         = array.concat(discovery.relabel.host.output, discovery.relabel.containers.output, discovery.relabel.probes.output)
+  targets         = array.concat(discovery.relabel.host.output, discovery.relabel.containers.output, discovery.relabel.probes.output, discovery.relabel.extra_probes.output)
   scrape_interval = "15s"
-  forward_to      = [prometheus.remote_write.prometheus.receiver]
+  forward_to      = [prometheus.relabel.extra_containers.receiver]
+}
+
+// Optional: marks the container metrics of other services on the host (BM_EXTRA_CONTAINERS, regex of container
+// names) with extra_service="true"; alerts "… (weitere Dienste)" and the dashboard "Weitere Dienste" use that label.
+prometheus.relabel "extra_containers" {
+  rule {
+    source_labels = ["name"]
+    regex         = sys.env("BM_EXTRA_CONTAINERS")
+    target_label  = "extra_service"
+    replacement   = "true"
+  }
+  forward_to = [prometheus.remote_write.prometheus.receiver]
 }
 
 // Backend metrics on the management port, reachable only through the network bike-maintainer-monitoring.

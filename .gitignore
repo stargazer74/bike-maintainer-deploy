@@ -1,6 +1,10 @@
 ### Local secrets (.env next to each compose.yaml) ###
 .env
 
+### Local monitoring targets (only the examples are committed) ###
+monitoring/extra/*.yaml
+!monitoring/extra/*.example.yaml
+
 ### IDEs / OS ###
 .idea/
 .vscode/
