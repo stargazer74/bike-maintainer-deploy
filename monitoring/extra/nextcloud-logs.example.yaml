@@ -1,0 +1,9 @@
+# Nextcloud log files to collect (nextcloud.log in Nextcloud's data directory, JSON lines).
+# Copy to nextcloud-logs.yaml (gitignored) and adjust. Format: Prometheus file_sd.
+#   targets:   absolute path ON THE HOST (Alloy sees the host's file system read-only under /host/root)
+#   container: label in Loki, shown in the Logs dashboard
+# Only warnings and errors are stored; user, IP, URL and user agent are emptied before storage (README.md).
+# Changes are picked up without a restart.
+- targets: [ '/srv/nextcloud/data/nextcloud.log' ]
+  labels:
+    container: nextcloud

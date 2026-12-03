@@ -8,7 +8,7 @@ groups:
     interval: 1m
     rules:
       - uid: probe-down
-        title: App oder Website nicht erreichbar
+        title: Dienst nicht erreichbar
         condition: C
         data:
           - refId: A
@@ -347,6 +347,60 @@ groups:
           summary: '{{ $labels.name }} läuft seit {{ humanizeDuration $values.A.Value }} nicht mehr.'
         labels:
           area: portal
+      - uid: extra-container-restarts
+        title: Container startet neu (weitere Dienste)
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              # extra_service: set by Alloy for the containers in BM_EXTRA_CONTAINERS (.env).
+              expr: 'changes(container_start_time_seconds{extra_service="true"}[15m])'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [ 2 ] }
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: '{{ $labels.name }} ist in 15 Minuten {{ $values.A.Value }}-mal neu gestartet.'
+        labels:
+          area: server
+      - uid: extra-container-missing
+        title: Container fehlt (weitere Dienste)
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              # As for the portal containers. No data (BM_EXTRA_CONTAINERS unset) is fine here.
+              expr: 'time() - max by (name) (max_over_time(container_last_seen{extra_service="true"}[24h]))'
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [ 120 ] }
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: '{{ $labels.name }} läuft seit {{ humanizeDuration $values.A.Value }} nicht mehr.'
+        labels:
+          area: server
       - uid: alloy-silent
         title: Keine Daten von Alloy
         condition: C

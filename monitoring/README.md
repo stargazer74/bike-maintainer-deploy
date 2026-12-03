@@ -5,13 +5,17 @@ ohne dass jemand nachsehen muss: App oder Website nicht erreichbar, Zertifikat l
 Platte oder Speicher voll, Mail-Tageslimit fast erreicht, auffällig viele fehlgeschlagene Logins. Dazu Dashboards
 und eine durchsuchbare Ansicht aller Container-Logs. Der Haushaltsmodus wird nicht überwacht.
 
+Optional überwacht der Stack auch **weitere Dienste auf demselben Server**, z. B. eine Nextcloud: Erreichbarkeit
+und Zertifikat, Neustarts und fehlende Container sowie Warnungen und Fehler aus dem Nextcloud-Log (siehe
+[Weitere Dienste](#weitere-dienste-optional)).
+
 Entwurf und Entscheidungen: [`docs/specs/2026-11-04-monitoring-design.md`](../docs/specs/2026-11-04-monitoring-design.md).
 
 ## Aufbau
 
 | Container | Aufgabe | Speichergrenze |
 |---|---|---|
-| `bike-maintainer-alloy` | sammelt alles: Logs der Container `bike-maintainer-*` (kürzt IP-Adressen), Host- und Container-Metriken, Backend-Metriken (Port 8081), Erreichbarkeits- und TLS-Checks | 384 MB |
+| `bike-maintainer-alloy` | sammelt alles: Logs der Container `bike-maintainer-*` (kürzt IP-Adressen), Host- und Container-Metriken, Backend-Metriken (Port 8081), Erreichbarkeits- und TLS-Checks; optional weitere Dienste | 384 MB |
 | `bike-maintainer-prometheus` | speichert Metriken (alle 15 s, 30 Tage) | 512 MB |
 | `bike-maintainer-loki` | speichert Logs (14 Tage) | 512 MB |
 | `bike-maintainer-grafana` | Dashboards, Log-Suche, Alarme per Mail | 384 MB |
@@ -55,11 +59,11 @@ Erinnerung, danach eine Entwarnung (`[RESOLVED]`). Regeln, Empfänger und Richtl
 
 | Regel | Alarm, wenn … |
 |---|---|
-| App oder Website nicht erreichbar | Check über Proxy und TLS schlägt > 2 min fehl |
-| Zertifikat läuft bald ab | Zertifikat von App oder Website läuft in < 14 Tagen ab |
+| Dienst nicht erreichbar | Check von App, Website oder einem weiteren Dienst über Proxy und TLS schlägt > 2 min fehl |
+| Zertifikat läuft bald ab | Zertifikat von App, Website oder einem weiteren Dienst läuft in < 14 Tagen ab |
 | Backend-Metriken fehlen | Backend liefert > 3 min keine Metriken |
 | 5xx-Quote hoch | > 5 % Serverfehler über 5 min (bei mindestens 20 Anfragen) |
-| ERROR-Logs gehäuft | > 10 ERROR-Zeilen eines Containers in 5 min |
+| ERROR-Logs gehäuft | > 10 ERROR-Zeilen eines Containers in 5 min (auch aus dem Nextcloud-Log) |
 | Viele fehlgeschlagene Logins | > 30 in 15 min |
 | Viele Rate-Limit-Treffer | > 50 in 15 min |
 | Mail-Zustellung fehlgeschlagen | ≥ 3 nicht zugestellte Mails in 15 min |
@@ -68,12 +72,14 @@ Erinnerung, danach eine Entwarnung (`[RESOLVED]`). Regeln, Empfänger und Richtl
 | Wenig Arbeitsspeicher | < 10 % verfügbar (10 min) |
 | Container startet neu | ein Portal-Container > 2 Neustarts in 15 min |
 | Portal-Container fehlt | Backend, Frontend, Datenbank oder Website seit > 2 min nicht gesehen |
+| Container startet neu (weitere Dienste) | ein Container aus `BM_EXTRA_CONTAINERS` > 2 Neustarts in 15 min |
+| Container fehlt (weitere Dienste) | ein Container aus `BM_EXTRA_CONTAINERS` seit > 2 min nicht gesehen |
 | Keine Daten von Alloy | > 5 min keine Daten vom Sammler – die Überwachung ist blind |
 
 **Testalarm** nach der Einrichtung:
 
 1. Grafana → *Alerting* → *Contact points* → `email` → *Test*: Testmail kommt an `BM_ALERT_EMAIL` an.
-2. `docker stop bike-maintainer-frontend` → nach etwa 3 Minuten Mail „App oder Website nicht erreichbar“;
+2. `docker stop bike-maintainer-frontend` → nach etwa 3 Minuten Mail „Dienst nicht erreichbar“;
    `docker start bike-maintainer-frontend` → einige Minuten später die Entwarnung.
 
 ## Dashboards
@@ -96,7 +102,35 @@ Im Grafana-Ordner **Portal** (Dateien in `grafana/dashboards/`, Änderungen übe
   - In den Details einer Zeile ist die Trace-ID ein Link („Alle Zeilen dieser Anfrage“), der das Dashboard auf diese
     Anfrage filtert, über die ganzen 14 Tage.
 
+- **Weitere Dienste:** Erreichbarkeit und Zertifikat der zusätzlichen Checks, Speicher, CPU und Netzwerk der
+  Container aus `BM_EXTRA_CONTAINERS`, Antwortzeit der Checks. Leer, solange nichts eingerichtet ist.
+
 Neu entstandene Zähler zeigen ihr allererstes Ereignis nicht (Prometheus braucht zwei Messpunkte für `increase`).
+
+## Weitere Dienste (optional)
+
+Andere Dienste auf demselben Server lassen sich mitüberwachen, ohne dass sie im Netz des Stacks hängen: Die
+Container-Metriken kommen über den Docker-Socket-Proxy, die Checks gehen wie bei App und Website über die öffentliche
+Adresse (DNS, Proxy, TLS), Logdateien liest Alloy vom Host-Dateisystem. Welche Dienste das sind, steht nur auf dem
+Server – in der `.env` und in Dateien in `extra/`, die Git ignoriert. Ohne diese Angaben passiert nichts.
+
+1. **Container** (Neustarts, fehlt, Dashboard): Regex der Containernamen in der `.env`, z. B.
+   `BM_EXTRA_CONTAINERS=nextcloud|nextclouddb|redis`. Alloy versieht deren Metriken mit `extra_service="true"`;
+   darauf filtern die beiden Alarme „… (weitere Dienste)“ und das Dashboard. Danach `docker compose up -d`.
+2. **Checks** (Erreichbarkeit, Zertifikat): `cp extra/probes.example.yaml extra/probes.yaml` und Adressen eintragen.
+   Modul `https_2xx` für beliebige HTTPS-Seiten, `nextcloud_status` für Nextclouds `status.php` – das schlägt auch
+   im Wartungsmodus oder bei ausstehendem Datenbank-Upgrade an. Der Name erscheint als `target` in Alarmen und
+   Dashboards.
+3. **Nextcloud-Log:** `cp extra/nextcloud-logs.example.yaml extra/nextcloud-logs.yaml` und den Pfad zur
+   `nextcloud.log` **auf dem Host** eintragen (im Datenordner der Nextcloud, sofern `logfile` in der `config.php`
+   nicht woandershin zeigt; der Datenordner ergibt sich aus
+   `docker inspect <container> --format '{{range .Mounts}}{{.Source}} → {{.Destination}}{{println}}{{end}}'`).
+   Das Apache-Zugriffslog des Containers (`docker logs`) wird bewusst **nicht** gesammelt: Es enthält jeden
+   Dateizugriff mit Benutzer- und Dateinamen.
+
+Änderungen an den Dateien in `extra/` übernimmt Alloy ohne Neustart. Prüfen: in Grafana unter *Explore*
+`probe_success{target="<name>"}` = `1`, `container_last_seen{extra_service="true"}` listet die Container, im
+Logs-Dashboard taucht der Container des Nextcloud-Logs auf, sobald die erste Warnung geschrieben wird.
 
 ## Logs und Datenschutz
 
@@ -114,6 +148,11 @@ Textbaustein für die Datenschutzerklärung:
 > Browserkennung) gespeichert. IP-Adressen werden dabei vor der Speicherung gekürzt (IPv4: letztes Byte, IPv6: auf
 > das /48-Präfix), sodass kein Bezug zu einer Person mehr hergestellt werden kann. Die Protokolle werden nach 14 Tagen
 > automatisch gelöscht und nicht an Dritte weitergegeben. Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO.
+
+**Nextcloud-Log (optional):** Gespeichert werden nur Warnungen und Fehler (Nextcloud-Level ≥ 2). Die Felder
+`user`, `remoteAddr`, `url` und `userAgent` leert Alloy vor dem Speichern; in den Meldungstexten werden wie oben
+IP-Adressen gekürzt sowie Tokens und E-Mail-Adressen geschwärzt. Benutzernamen, die keine E-Mail-Adressen sind,
+können in Meldungen stehen bleiben (z. B. bei fehlgeschlagenen Anmeldungen). Aufbewahrung wie alle Logs 14 Tage.
 
 **Nicht durch diesen Stack abgedeckt:** Der nginx-proxy-manager auf dem Host schreibt eigene Zugriffs-Logs mit
 vollen IP-Adressen in sein Daten-Volume. Deren Aufbewahrung dort prüfen und ebenfalls in der Datenschutzerklärung
